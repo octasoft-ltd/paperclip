@@ -128,6 +128,33 @@ describe("persisted Git workspace source", () => {
     } } });
   });
 
+  it.each([
+    ["ssh://git@example.invalid/srv/original.git", "git@example.invalid:srv/original.git"],
+    ["git@example.invalid:/srv/original.git", "git@example.invalid:srv/original.git"],
+    ["ssh://git@example.invalid/srv/original.git", "ssh://git@example.invalid/~/srv/original.git"],
+    ["ssh://git@example.invalid:22/original.git", "ssh://git@example.invalid:2222/original.git"],
+    ["https://example.invalid:8443/original.git", "https://example.invalid:9443/original.git"],
+  ])("rejects saved %s when the checkout's origin %s can be another repository", async (saved, origin) => {
+    const { original, input } = await fixture();
+    await exec("git", ["-C", original, "remote", "set-url", "origin", origin]);
+    await expect(resolvePersistedGitWorkspaceSource({ ...input, workspace: { ...input.workspace, repoUrl: saved } })).rejects.toMatchObject({
+      resultJson: { workspaceValidation: { reasonCode: "source_repository_mismatch" } },
+    });
+  });
+
+  it.each([
+    ["ssh://git@example.invalid/srv/original.git", "git@example.invalid:/srv/original.git"],
+    ["ssh://git@example.invalid/~/original.git", "git@example.invalid:original.git"],
+    ["git@example.invalid:~/original.git", "git@example.invalid:original"],
+    ["ssh://git@github.com/acme/original.git", "git@github.com:acme/original.git"],
+    ["ssh://git@example.invalid/original.git", "ssh://git@example.invalid:22/original"],
+    ["https://[::1]/original.git", "git@[::1]:original.git"],
+  ])("accepts saved %s when the checkout's origin is %s", async (saved, origin) => {
+    const { original, input } = await fixture();
+    await exec("git", ["-C", original, "remote", "set-url", "origin", origin]);
+    expect(await resolvePersistedGitWorkspaceSource({ ...input, workspace: { ...input.workspace, repoUrl: saved } })).toBe(original);
+  });
+
   it("matches an SSH host alias through the repository's own url.insteadOf rules", async () => {
     const { original, input } = await fixture();
     await exec("git", ["-C", original, "config", "url.example-alias:.insteadOf", "https://example.invalid/"]);

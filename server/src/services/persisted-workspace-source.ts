@@ -50,39 +50,44 @@ async function readOrigin(cwd: string): Promise<string | null> {
   }).catch(() => null);
 }
 
-// One repository has several spellings: https://, ssh://, and scp-style
-// [user@]host:path, each with or without `.git`. The user, port, and transport
-// do not name another repository, so compare only the host and the path.
-// The path stays case-sensitive, and an unrecognized form has no identity.
-function repositoryIdentity(url: string): string | null {
-  let host: string;
-  let pathname: string;
-  // Git reads `host:path` as scp-style when no slash comes before the first
-  // colon. A one-letter host is a Windows drive (`C:/repo`), not a remote.
-  const scp = /^(?:[^@/\s]+@)?([^@:/\s]{2,}):(?!\/\/)(\S+)$/.exec(url);
-  if (scp) {
-    host = scp[1]!;
-    pathname = scp[2]!;
-  } else {
+const SCP_STYLE_REMOTE = /^(?:[^@/\s]+@)?(\[[^\]@/\s]+\]|[^@:/\s]{2,}):(?!\/\/)(\S+)$/;
+const DEFAULT_PORTS: Record<string, string> = { "https:": "443", "http:": "80", "ssh:": "22", "git:": "9418" };
+const HOSTS_WITH_ONE_SSH_NAMESPACE = new Set(["github.com", "gitlab.com", "bitbucket.org"]);
+
+type RepositoryIdentity = { transport: string; host: string; port: string; path: string; startsAtHome: boolean };
+
+function repositoryIdentity(url: string): RepositoryIdentity | null {
+  const scp = SCP_STYLE_REMOTE.exec(url);
+  let transport = "ssh:";
+  let host = scp?.[1] ?? "";
+  let port = "";
+  let pathname = scp?.[2] ?? "";
+  if (!scp) {
     let parsed: URL;
     try { parsed = new URL(url); } catch { return null; }
-    if (!["https:", "http:", "ssh:", "git:", "git+ssh:", "ssh+git:"].includes(parsed.protocol)
-      || parsed.search || parsed.hash) return null;
+    transport = parsed.protocol.replace(/^(?:git\+ssh|ssh\+git):$/, "ssh:");
+    if (!(transport in DEFAULT_PORTS) || parsed.search || parsed.hash) return null;
     host = parsed.hostname;
-    pathname = parsed.pathname;
+    port = parsed.port;
+    pathname = parsed.pathname.replace(/^\/(?=~)/, "");
   }
-  const repository = pathname.replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/, "");
+  const repository = pathname.replace(/^~\//, "").replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/, "");
   if (!host || repository.split("/").some(part => !part || part === "." || part === "..")) return null;
-  return `${host.toLowerCase()}/${repository}`;
+  return {
+    transport, host: host.toLowerCase(), port: port || DEFAULT_PORTS[transport]!, path: repository,
+    startsAtHome: transport === "ssh:" && !pathname.startsWith("/"),
+  };
 }
 
 function sameRepository(left: string, right: string): boolean {
   if (left === right) return true;
-  const identity = repositoryIdentity(left);
-  return identity !== null && identity === repositoryIdentity(right);
+  const a = repositoryIdentity(left);
+  const b = repositoryIdentity(right);
+  if (!a || !b || a.host !== b.host || a.path !== b.path) return false;
+  if (a.transport !== b.transport) return true;
+  return a.port === b.port && (a.startsAtHome === b.startsAtHome || HOSTS_WITH_ONE_SSH_NAMESPACE.has(a.host));
 }
 
-// Expand url.<base>.insteadOf the way fetch does, without contacting the remote.
 async function expandRemoteUrl(cwd: string, url: string): Promise<string> {
   if (url.startsWith("-")) return url;
   return exec("git", ["ls-remote", "--get-url", url], {
@@ -90,10 +95,6 @@ async function expandRemoteUrl(cwd: string, url: string): Promise<string> {
   }).then(result => result.stdout.trim() || url).catch(() => url);
 }
 
-// The stored origin and the recorded URL may use different spellings, or an SSH
-// host alias that the operator maps with insteadOf. Compare them as written
-// first. Then compare them after the same rewrites run on both sides, so a
-// rewrite cannot change only one side of the comparison.
 async function originMatchesRecordedRepository(cwd: string, repoUrl: string): Promise<boolean> {
   const origin = await readOrigin(cwd);
   if (!origin) return false;
