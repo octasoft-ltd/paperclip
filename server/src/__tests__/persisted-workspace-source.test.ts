@@ -108,7 +108,7 @@ describe("persisted Git workspace source", () => {
     "ssh://git@example.invalid/original.git",
     "ssh://git@example.invalid:2222/original",
     "git@example.invalid:original.git",
-    "example.invalid:original",
+    "git@example.invalid:original",
   ])("accepts another spelling of the recorded repository (%s)", async origin => {
     const { original, input } = await fixture();
     await exec("git", ["-C", original, "remote", "set-url", "origin", origin]);
@@ -134,6 +134,11 @@ describe("persisted Git workspace source", () => {
     ["ssh://git@example.invalid/srv/original.git", "ssh://git@example.invalid/~/srv/original.git"],
     ["ssh://git@example.invalid:22/original.git", "ssh://git@example.invalid:2222/original.git"],
     ["https://example.invalid:8443/original.git", "https://example.invalid:9443/original.git"],
+    ["git@example.invalid:original.git", "alice@example.invalid:original.git"],
+    ["https://example.invalid/original.git", "alice@example.invalid:original.git"],
+    ["https://example.invalid/original.git", "example.invalid:original.git"],
+    ["https://example.invalid/original.git", "ssh://git@example.invalid/team/../original.git"],
+    ["https://example.invalid/original.git", "ssh://git@example.invalid/team/%2e%2e/original.git"],
   ])("rejects saved %s when the checkout's origin %s can be another repository", async (saved, origin) => {
     const { original, input } = await fixture();
     await exec("git", ["-C", original, "remote", "set-url", "origin", origin]);
@@ -149,6 +154,9 @@ describe("persisted Git workspace source", () => {
     ["ssh://git@github.com/acme/original.git", "git@github.com:acme/original.git"],
     ["ssh://git@example.invalid/original.git", "ssh://git@example.invalid:22/original"],
     ["https://[::1]/original.git", "git@[::1]:original.git"],
+    ["https://github.com/acme/original.git", "deploy@github.com:acme/original.git"],
+    ["https://github.com/acme/original.git", "github.com:acme/original"],
+    ["ssh://alice@example.invalid/srv/original.git", "ssh://bob@example.invalid/srv/original"],
   ])("accepts saved %s when the checkout's origin is %s", async (saved, origin) => {
     const { original, input } = await fixture();
     await exec("git", ["-C", original, "remote", "set-url", "origin", origin]);

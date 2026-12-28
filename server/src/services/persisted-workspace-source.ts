@@ -50,31 +50,36 @@ async function readOrigin(cwd: string): Promise<string | null> {
   }).catch(() => null);
 }
 
-const SCP_STYLE_REMOTE = /^(?:[^@/\s]+@)?(\[[^\]@/\s]+\]|[^@:/\s]{2,}):(?!\/\/)(\S+)$/;
+const SCP_STYLE_REMOTE = /^(?:([^@/\s]+)@)?(\[[^\]@/\s]+\]|[^@:/\s]{2,}):(?!\/\/)(\S+)$/;
+const WRITTEN_URL_PATH = /^[a-z+]+:\/\/[^/\s]+(\/\S*)$/i;
 const DEFAULT_PORTS: Record<string, string> = { "https:": "443", "http:": "80", "ssh:": "22", "git:": "9418" };
-const HOSTS_WITH_ONE_SSH_NAMESPACE = new Set(["github.com", "gitlab.com", "bitbucket.org"]);
+const HOSTS_WITH_ONE_NAMESPACE = new Set(["github.com", "gitlab.com", "bitbucket.org"]);
 
-type RepositoryIdentity = { transport: string; host: string; port: string; path: string; startsAtHome: boolean };
+type RepositoryIdentity = {
+  transport: string; user: string; host: string; port: string; path: string; startsAtHome: boolean;
+};
 
 function repositoryIdentity(url: string): RepositoryIdentity | null {
   const scp = SCP_STYLE_REMOTE.exec(url);
   let transport = "ssh:";
-  let host = scp?.[1] ?? "";
+  let user = scp?.[1] ?? "";
+  let host = scp?.[2] ?? "";
   let port = "";
-  let pathname = scp?.[2] ?? "";
+  let pathname = scp?.[3] ?? "";
   if (!scp) {
     let parsed: URL;
     try { parsed = new URL(url); } catch { return null; }
     transport = parsed.protocol.replace(/^(?:git\+ssh|ssh\+git):$/, "ssh:");
-    if (!(transport in DEFAULT_PORTS) || parsed.search || parsed.hash) return null;
+    if (!(transport in DEFAULT_PORTS) || parsed.pathname !== WRITTEN_URL_PATH.exec(url)?.[1]) return null;
+    user = parsed.username;
     host = parsed.hostname;
     port = parsed.port;
     pathname = parsed.pathname.replace(/^\/(?=~)/, "");
   }
   const repository = pathname.replace(/^~\//, "").replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/, "");
-  if (!host || repository.split("/").some(part => !part || part === "." || part === "..")) return null;
+  if (!host || repository.includes("%") || repository.split("/").some(part => !part || part === "." || part === "..")) return null;
   return {
-    transport, host: host.toLowerCase(), port: port || DEFAULT_PORTS[transport]!, path: repository,
+    transport, user, host: host.toLowerCase(), port: port || DEFAULT_PORTS[transport]!, path: repository,
     startsAtHome: transport === "ssh:" && !pathname.startsWith("/"),
   };
 }
@@ -84,8 +89,13 @@ function sameRepository(left: string, right: string): boolean {
   const a = repositoryIdentity(left);
   const b = repositoryIdentity(right);
   if (!a || !b || a.host !== b.host || a.path !== b.path) return false;
-  if (a.transport !== b.transport) return true;
-  return a.port === b.port && (a.startsAtHome === b.startsAtHome || HOSTS_WITH_ONE_SSH_NAMESPACE.has(a.host));
+  const oneNamespace = HOSTS_WITH_ONE_NAMESPACE.has(a.host);
+  if (a.transport !== b.transport) {
+    return oneNamespace || [a, b].every(side => side.transport !== "ssh:" || side.user === "git");
+  }
+  if (a.port !== b.port) return false;
+  if (a.transport !== "ssh:" || oneNamespace) return true;
+  return a.startsAtHome === b.startsAtHome && (!a.startsAtHome || a.user === b.user);
 }
 
 async function expandRemoteUrl(cwd: string, url: string): Promise<string> {
